@@ -736,16 +736,29 @@ func TestCleanOldVideos_Monthly(t *testing.T) {
 	settings.Set("video.monthly_keep", "2")
 	settings.Invalidate()
 
-	for _, month := range []string{"2026-02", "2026-03", "2026-04", "2026-05"} {
+	// Build fixture months relative to now. CleanOldVideos derives its retention
+	// window from the current date, so hardcoded months only pass during the
+	// window they were written in. Anchor on the first of the month so AddDate
+	// never normalises a short month (e.g. the 31st minus one month).
+	now := time.Now()
+	firstOfMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	months := make([]string, 0, 4)
+	for i := 1; i <= 4; i++ {
+		months = append(months, firstOfMonth.AddDate(0, -i, 0).Format("2006-01"))
+	}
+
+	for _, month := range months {
 		os.WriteFile(filepath.Join(tempDir, "timelapse_month_"+month+".webm"), []byte("x"), 0644)
 	}
 
 	CleanOldVideos()
 
+	// monthly_keep=2 anchors on last month, so the two most recent completed
+	// months survive and anything older is removed.
 	remaining, _ := filepath.Glob(filepath.Join(tempDir, "timelapse_month_*.webm"))
 	assert.Len(t, remaining, 2, "should keep only the 2 newest monthly timelapses")
-	assert.Contains(t, remaining, filepath.Join(tempDir, "timelapse_month_2026-05.webm"))
-	assert.Contains(t, remaining, filepath.Join(tempDir, "timelapse_month_2026-04.webm"))
+	assert.Contains(t, remaining, filepath.Join(tempDir, "timelapse_month_"+months[0]+".webm"))
+	assert.Contains(t, remaining, filepath.Join(tempDir, "timelapse_month_"+months[1]+".webm"))
 }
 
 func TestCleanOldVideos_Yearly(t *testing.T) {
