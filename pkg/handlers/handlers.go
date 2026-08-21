@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"time-machine/pkg/cachedstats"
@@ -574,6 +575,21 @@ var integerSettingKeys = map[string]bool{
 	"video.ffmpeg_threads":       true,
 }
 
+// integerSettingMinimums enforces a lower bound on integer settings where a
+// too-small value would be harmful (e.g. a zero snapshot interval would spin
+// the scheduler loop with no sleep).
+var integerSettingMinimums = map[string]int{
+	"snapshot.interval_sec":   5,
+	"video.cron_interval_sec": 10,
+	"video.hls_segment_sec":   1,
+}
+
+// floatSettingBounds lists settings that must parse as a float, with the
+// inclusive range they are allowed to fall in.
+var floatSettingBounds = map[string]struct{ Min, Max float64 }{
+	"video.frame_duration": {Min: 0.0083, Max: 1.0}, // 120 fps .. 1 fps
+}
+
 // HandleDataFile serves files from DataDir with correct MIME types and cache headers.
 func HandleDataFile(c *gin.Context) {
 	fp := c.Param("filepath")
@@ -609,10 +625,38 @@ func HandleSaveSettings(c *gin.Context) {
 			continue // unchanged / not submitted
 		}
 		if integerSettingKeys[key] {
-			if _, err := fmt.Sscanf(val, "%d", new(int)); err != nil {
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil {
 				c.HTML(http.StatusBadRequest, "admin.html", gin.H{
 					"User":        user.(*models.User),
 					"message":     fmt.Sprintf("Invalid value for %s: must be an integer", key),
+					"messageType": "error",
+				})
+				return
+			}
+			if min, ok := integerSettingMinimums[key]; ok && n < min {
+				c.HTML(http.StatusBadRequest, "admin.html", gin.H{
+					"User":        user.(*models.User),
+					"message":     fmt.Sprintf("Invalid value for %s: must be at least %d", key, min),
+					"messageType": "error",
+				})
+				return
+			}
+		}
+		if b, ok := floatSettingBounds[key]; ok {
+			f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+			if err != nil {
+				c.HTML(http.StatusBadRequest, "admin.html", gin.H{
+					"User":        user.(*models.User),
+					"message":     fmt.Sprintf("Invalid value for %s: must be a number", key),
+					"messageType": "error",
+				})
+				return
+			}
+			if f < b.Min || f > b.Max {
+				c.HTML(http.StatusBadRequest, "admin.html", gin.H{
+					"User":        user.(*models.User),
+					"message":     fmt.Sprintf("Invalid value for %s: must be between %g and %g", key, b.Min, b.Max),
 					"messageType": "error",
 				})
 				return

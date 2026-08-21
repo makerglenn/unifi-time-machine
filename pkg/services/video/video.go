@@ -55,6 +55,25 @@ func getFFmpegThreads() int {
 	return n
 }
 
+// getFrameDuration returns how long a single snapshot is shown, in seconds.
+// 0.0333 ~= 30 fps (upstream default), 0.1 = 10 fps, 0.0666 ~= 15 fps.
+func getFrameDuration() string {
+	d := settings.Get("video.frame_duration", "0.0333")
+	if f, err := strconv.ParseFloat(d, 64); err != nil || f <= 0 || f > 10 {
+		return "0.0333"
+	}
+	return d
+}
+
+// getFrameRate returns the reciprocal of getFrameDuration, for FFmpeg's -framerate.
+func getFrameRate() string {
+	f, err := strconv.ParseFloat(getFrameDuration(), 64)
+	if err != nil || f <= 0 {
+		return "30"
+	}
+	return strconv.FormatFloat(1/f, 'f', 4, 64)
+}
+
 func detectFFmpegCapabilities() {
 	onceDetectCapabilities.Do(func() {
 		log.Println("Detecting FFmpeg capabilities...")
@@ -118,8 +137,9 @@ var createVideoSegment = func(imagePath, segmentPath string) error {
 			"-hide_banner",
 			"-loglevel", "error",
 			"-loop", "1",
+			"-framerate", getFrameRate(),
 			"-i", imagePath,
-			"-t", "0.0333", // 1 frame at 30fps
+			"-t", getFrameDuration(), // one frame, held for the configured duration
 			"-vf", videoFilter,
 			"-c:v", PreferredVideoCodec,
 			"-preset", "10",
@@ -138,8 +158,9 @@ var createVideoSegment = func(imagePath, segmentPath string) error {
 			"-hide_banner",
 			"-loglevel", "error",
 			"-loop", "1",
+			"-framerate", getFrameRate(),
 			"-i", imagePath,
-			"-t", "0.0333",
+			"-t", getFrameDuration(),
 			"-vf", videoFilter,
 			"-c:v", PreferredVideoCodec,
 			"-threads", fmt.Sprintf("%d", getFFmpegThreads()),
@@ -563,7 +584,7 @@ func buildConcatList(name string, snapshots []string) (string, error) {
 	}
 	fmt.Fprintln(f, "ffconcat version 1.0")
 	for _, s := range valid {
-		fmt.Fprintf(f, "file '%s'\nduration 0.0333\n", filepath.ToSlash(s))
+		fmt.Fprintf(f, "file '%s'\nduration %s\n", filepath.ToSlash(s), getFrameDuration())
 	}
 	// ffconcat requires the last entry repeated without duration
 	fmt.Fprintf(f, "file '%s'\n", filepath.ToSlash(valid[len(valid)-1]))
@@ -834,8 +855,8 @@ var regenerateFullTimelapse = func(snapshotFiles []string, outputFileName string
 	}
 	fmt.Fprintln(listFile, "ffconcat version 1.0")
 	for _, snapshot := range validSnapshots {
-		// duration 0.0333 ≈ 30 fps
-		fmt.Fprintf(listFile, "file '%s'\nduration 0.0333\n", filepath.ToSlash(snapshot))
+		// frame duration comes from the video.frame_duration setting
+		fmt.Fprintf(listFile, "file '%s'\nduration %s\n", filepath.ToSlash(snapshot), getFrameDuration())
 	}
 	// ffconcat requires the last entry to be repeated without a duration to avoid a missing final frame.
 	fmt.Fprintf(listFile, "file '%s'\n", filepath.ToSlash(validSnapshots[len(validSnapshots)-1]))

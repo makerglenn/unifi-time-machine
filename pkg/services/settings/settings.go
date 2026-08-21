@@ -21,6 +21,7 @@ type SeedEntry struct {
 var KnownSettings = []SeedEntry{
 	{"snapshot.interval_sec", "TIMELAPSE_INTERVAL", "3600"},
 	{"video.cron_interval_sec", "VIDEO_CRON_INTERVAL", "300"},
+	{"video.frame_duration", "FRAME_DURATION", "0.0333"},
 	{"video.format", "VIDEO_FORMAT", "webm"},
 	{"video.quality", "VIDEO_QUALITY", "medium"},
 	{"video.max_bitrate", "VIDEO_MAX_BITRATE", "2M"},
