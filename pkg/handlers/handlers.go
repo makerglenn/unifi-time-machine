@@ -590,6 +590,36 @@ var floatSettingBounds = map[string]struct{ Min, Max float64 }{
 	"video.frame_duration": {Min: 0.0083, Max: 1.0}, // 120 fps .. 1 fps
 }
 
+// timeSettingKeys must parse as "HH:MM" on a 24-hour clock. "24:00" is allowed
+// and means end of day.
+var timeSettingKeys = map[string]bool{
+	"video.daily_start_time": true,
+	"video.daily_end_time":   true,
+}
+
+// boolSettingKeys are checkbox-backed settings stored as "true" or "false".
+var boolSettingKeys = map[string]bool{
+	"video.monthly_enabled": true,
+	"video.yearly_enabled":  true,
+}
+
+// validDayTime reports whether v is a well-formed "HH:MM" value.
+func validDayTime(v string) bool {
+	parts := strings.Split(strings.TrimSpace(v), ":")
+	if len(parts) != 2 {
+		return false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if h < 0 || h > 24 || m < 0 || m > 59 {
+		return false
+	}
+	return h*60+m <= 24*60
+}
+
 // HandleDataFile serves files from DataDir with correct MIME types and cache headers.
 func HandleDataFile(c *gin.Context) {
 	fp := c.Param("filepath")
@@ -642,6 +672,26 @@ func HandleSaveSettings(c *gin.Context) {
 				})
 				return
 			}
+		}
+		if boolSettingKeys[key] {
+			lv := strings.ToLower(strings.TrimSpace(val))
+			if lv != "true" && lv != "false" {
+				c.HTML(http.StatusBadRequest, "admin.html", gin.H{
+					"User":        user.(*models.User),
+					"message":     fmt.Sprintf("Invalid value for %s: must be true or false", key),
+					"messageType": "error",
+				})
+				return
+			}
+			val = lv
+		}
+		if timeSettingKeys[key] && !validDayTime(val) {
+			c.HTML(http.StatusBadRequest, "admin.html", gin.H{
+				"User":        user.(*models.User),
+				"message":     fmt.Sprintf("Invalid value for %s: use HH:MM on a 24-hour clock", key),
+				"messageType": "error",
+			})
+			return
 		}
 		if b, ok := floatSettingBounds[key]; ok {
 			f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)

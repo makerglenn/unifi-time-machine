@@ -74,6 +74,42 @@ func getFrameRate() string {
 	return strconv.FormatFloat(1/f, 'f', 4, 64)
 }
 
+// parseDayTime converts an "HH:MM" setting into minutes past midnight.
+// "24:00" is accepted and means end-of-day. Returns fallback on bad input.
+func parseDayTime(value string, fallback int) int {
+	parts := strings.Split(strings.TrimSpace(value), ":")
+	if len(parts) != 2 {
+		return fallback
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 24 || m < 0 || m > 59 {
+		return fallback
+	}
+	total := h*60 + m
+	if total > 24*60 {
+		return fallback
+	}
+	return total
+}
+
+// dailyWindow returns the start and end of the configured daily capture window
+// for the given date. When the end time is at or before the start time the
+// window is treated as spanning midnight and ends on the following day.
+// A full 00:00-24:00 window returns the plain calendar day.
+func dailyWindow(date time.Time) (time.Time, time.Time) {
+	startMin := parseDayTime(settings.Get("video.daily_start_time", "00:00"), 0)
+	endMin := parseDayTime(settings.Get("video.daily_end_time", "24:00"), 24*60)
+
+	dayStart := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, date.Location())
+	start := dayStart.Add(time.Duration(startMin) * time.Minute)
+	end := dayStart.Add(time.Duration(endMin) * time.Minute)
+	if !end.After(start) {
+		end = end.AddDate(0, 0, 1)
+	}
+	return start, end
+}
+
 func detectFFmpegCapabilities() {
 	onceDetectCapabilities.Do(func() {
 		log.Println("Detecting FFmpeg capabilities...")
@@ -301,7 +337,8 @@ func EnqueueTimelapseJobs() {
 	}
 
 	// Calendar-month timelapses: last MonthlyKeep months
-	for i := 0; i < settings.GetInt("video.monthly_keep", 3); i++ {
+	monthlyEnabled := settings.GetBool("video.monthly_enabled", true)
+	for i := 0; monthlyEnabled && i < settings.GetInt("video.monthly_keep", 3); i++ {
 		monthStart := time.Date(now.Year(), now.Month()-time.Month(i), 1, 0, 0, 0, 0, now.Location())
 		timelapseName := fmt.Sprintf("month_%s", monthStart.Format("2006-01"))
 		if _, err := jobs.CreateJob("generate_timelapse", map[string]string{"timelapse_name": timelapseName}); err != nil {
@@ -310,9 +347,11 @@ func EnqueueTimelapseJobs() {
 	}
 
 	// Year-to-date timelapse
-	yearName := fmt.Sprintf("year_%d", now.Year())
-	if _, err := jobs.CreateJob("generate_timelapse", map[string]string{"timelapse_name": yearName}); err != nil {
-		log.Printf("Error enqueuing job for yearly timelapse %s: %v", yearName, err)
+	if settings.GetBool("video.yearly_enabled", true) {
+		yearName := fmt.Sprintf("year_%d", now.Year())
+		if _, err := jobs.CreateJob("generate_timelapse", map[string]string{"timelapse_name": yearName}); err != nil {
+			log.Printf("Error enqueuing job for yearly timelapse %s: %v", yearName, err)
+		}
 	}
 
 	for _, jobType := range []string{"cleanup_snapshots", "cleanup_videos", "cleanup_logs", "cleanup_gallery"} {
@@ -338,10 +377,13 @@ var GenerateSingleTimelapse = func(timelapseName string) error {
 			return fmt.Errorf("invalid date format in timelapse name %s: %w", timelapseName, err)
 		}
 		targetDate = parsedDate
+		windowStart, windowEnd := dailyWindow(parsedDate)
 		cfg = models.TimelapseConfig{
 			Name:         timelapseName,
 			Duration:     24 * time.Hour,
 			FramePattern: "all",
+			WindowStart:  windowStart,
+			WindowEnd:    windowEnd,
 		}
 
 	case strings.HasPrefix(timelapseName, "week_"):
@@ -371,6 +413,10 @@ var GenerateSingleTimelapse = func(timelapseName string) error {
 		useGallery = true
 
 	case strings.HasPrefix(timelapseName, "month_"):
+		if !settings.GetBool("video.monthly_enabled", true) {
+			log.Printf("Skipping %s: monthly timelapses are disabled.", timelapseName)
+			return nil
+		}
 		// Calendar month: fixed window, one noon image per day, sourced from gallery
 		monthStr := strings.TrimPrefix(timelapseName, "month_")
 		monthStart, err := time.Parse("2006-01", monthStr)
@@ -398,6 +444,10 @@ var GenerateSingleTimelapse = func(timelapseName string) error {
 		useGallery = true
 
 	case strings.HasPrefix(timelapseName, "year_"):
+		if !settings.GetBool("video.yearly_enabled", true) {
+			log.Printf("Skipping %s: yearly timelapses are disabled.", timelapseName)
+			return nil
+		}
 		// Year-to-date: a few images per day via 3_hourly, sourced from gallery
 		yearStr := strings.TrimPrefix(timelapseName, "year_")
 		year, err := strconv.Atoi(yearStr)
@@ -1206,11 +1256,63 @@ var CleanOldVideos = func() {
 	// Weekly timelapses: date-based — never deletes in-window videos
 	cleanWeeklyVideos()
 
-	// Monthly timelapses: date-based — never deletes in-window videos
-	cleanMonthlyVideos()
+	// Monthly timelapses: date-based — never deletes in-window videos.
+	// When disabled, remove every monthly video instead of pruning by date.
+	if settings.GetBool("video.monthly_enabled", true) {
+		cleanMonthlyVideos()
+	} else {
+		purgeVideosByPrefix("timelapse_month_")
+	}
 
 	// Yearly timelapses: keep current + previous year
-	cleanVideosByCount("timelapse_year_", 2)
+	if settings.GetBool("video.yearly_enabled", true) {
+		cleanVideosByCount("timelapse_year_", 2)
+	} else {
+		purgeVideosByPrefix("timelapse_year_")
+	}
+}
+
+// purgeVideosByPrefix removes every generated video with the given prefix, along
+// with its HLS directory. Used when a timelapse type has been disabled in
+// settings, so its output does not linger on disk.
+func purgeVideosByPrefix(prefix string) {
+	dataDir := config.AppConfig.DataDir
+	files, err := os.ReadDir(dataDir)
+	if err != nil {
+		log.Printf("Error reading data directory during %s purge: %v", prefix, err)
+		return
+	}
+	removed := 0
+	for _, f := range files {
+		name := f.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		if !strings.HasSuffix(name, ".webm") && !strings.HasSuffix(name, ".mp4") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dataDir, name)); err != nil {
+			log.Printf("Error removing disabled timelapse %s: %v", name, err)
+			continue
+		}
+		removed++
+	}
+
+	// Matching HLS output lives in <dataDir>/hls/<video name without extension>
+	hlsBase := filepath.Join(dataDir, "hls")
+	if entries, err := os.ReadDir(hlsBase); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+				if err := os.RemoveAll(filepath.Join(hlsBase, e.Name())); err == nil {
+					removed++
+				}
+			}
+		}
+	}
+
+	if removed > 0 {
+		log.Printf("Removed %d disabled timelapse output(s) with prefix %q.", removed, prefix)
+	}
 }
 
 var CleanupGallery = func() {

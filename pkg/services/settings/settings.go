@@ -22,6 +22,10 @@ var KnownSettings = []SeedEntry{
 	{"snapshot.interval_sec", "TIMELAPSE_INTERVAL", "3600"},
 	{"video.cron_interval_sec", "VIDEO_CRON_INTERVAL", "300"},
 	{"video.frame_duration", "FRAME_DURATION", "0.0333"},
+	{"video.daily_start_time", "DAILY_START_TIME", "00:00"},
+	{"video.daily_end_time", "DAILY_END_TIME", "24:00"},
+	{"video.monthly_enabled", "MONTHLY_ENABLED", "true"},
+	{"video.yearly_enabled", "YEARLY_ENABLED", "true"},
 	{"video.format", "VIDEO_FORMAT", "webm"},
 	{"video.quality", "VIDEO_QUALITY", "medium"},
 	{"video.max_bitrate", "VIDEO_MAX_BITRATE", "2M"},
@@ -112,6 +116,19 @@ func Set(key, value string) error {
 }
 
 // GetAll returns all settings currently in the DB.
+// GetBool returns the setting as a boolean, falling back to def.
+// Accepts "true"/"1"/"yes"/"on" (case-insensitive) as true.
+func GetBool(key string, def bool) bool {
+	v := strings.ToLower(strings.TrimSpace(Get(key, "")))
+	switch v {
+	case "true", "1", "yes", "on":
+		return true
+	case "false", "0", "no", "off":
+		return false
+	}
+	return def
+}
+
 func GetAll() (map[string]string, error) {
 	return database.GetAllSettings()
 }

@@ -286,6 +286,23 @@
                             </div>
                         </div>
 
+                        <div class="col-md-4">
+                            <label class="form-label">Daily Timelapse Start</label>
+                            <input type="time" class="form-control" id="dailyStart" name="video.daily_start_time" value="{{ index .Settings "video.daily_start_time" }}" oninput="onTimelapseShapeChange()">
+                            <div class="form-text text-secondary">
+                                First frame of the daily timelapse, on a 24-hour clock. <strong>00:00</strong> for the whole day.
+                            </div>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">Daily Timelapse End</label>
+                            <input type="time" class="form-control" id="dailyEnd" name="video.daily_end_time" value="{{ index .Settings "video.daily_end_time" }}" oninput="onTimelapseShapeChange()">
+                            <div class="form-text text-secondary">
+                                Last frame of the daily timelapse. Use <strong>00:00</strong> for midnight-to-midnight,
+                                or set an end earlier than the start for an overnight window (e.g. 20:00 to 06:00).
+                            </div>
+                        </div>
+
                         <div class="col-12">
                             <div class="alert alert-secondary py-2 mb-0" id="timelapsePreview"></div>
                         </div>
@@ -393,6 +410,30 @@
                             <input type="number" class="form-control" name="video.monthly_keep" value="{{ index .Settings "video.monthly_keep" }}" min="1">
                             <div class="form-text text-secondary">
                                 Number of calendar-month timelapses to retain. Each month uses one representative frame per day (closest to the target hour). Older months are pruned automatically.
+                            </div>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">Monthly Timelapses</label>
+                            <select class="form-control" name="video.monthly_enabled">
+                                <option value="true"{{ if eq (index .Settings "video.monthly_enabled") "true" }} selected{{ end }}>Enabled</option>
+                                <option value="false"{{ if eq (index .Settings "video.monthly_enabled") "false" }} selected{{ end }}>Disabled</option>
+                            </select>
+                            <div class="form-text text-secondary">
+                                When disabled, no monthly timelapses are generated and any existing
+                                <code>timelapse_month_*</code> files are <strong>deleted</strong> on the next cleanup pass.
+                            </div>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">Yearly Timelapse</label>
+                            <select class="form-control" name="video.yearly_enabled">
+                                <option value="true"{{ if eq (index .Settings "video.yearly_enabled") "true" }} selected{{ end }}>Enabled</option>
+                                <option value="false"{{ if eq (index .Settings "video.yearly_enabled") "false" }} selected{{ end }}>Disabled</option>
+                            </select>
+                            <div class="form-text text-secondary">
+                                When disabled, the year-to-date timelapse is not generated and any existing
+                                <code>timelapse_year_*</code> files are <strong>deleted</strong> on the next cleanup pass.
                             </div>
                         </div>
 
@@ -545,6 +586,17 @@
             return m + 'm ' + (s < 10 ? '0' : '') + s + 's';
         }
 
+        function minutesFromTimeInput(id, fallback) {
+            var el = document.getElementById(id);
+            if (!el || !el.value) return fallback;
+            var parts = el.value.split(':');
+            if (parts.length !== 2) return fallback;
+            var h = parseInt(parts[0], 10);
+            var m = parseInt(parts[1], 10);
+            if (isNaN(h) || isNaN(m)) return fallback;
+            return h * 60 + m;
+        }
+
         function onTimelapseShapeChange() {
             var out = document.getElementById('timelapsePreview');
             if (!out) return;
@@ -554,16 +606,26 @@
                 out.textContent = 'Enter a snapshot interval and frame duration to see the resulting video length.';
                 return;
             }
+
+            // Capture window, in minutes. An end at or before the start spans midnight.
+            var startMin = minutesFromTimeInput('dailyStart', 0);
+            var endMin = minutesFromTimeInput('dailyEnd', 24 * 60);
+            if (endMin <= startMin) { endMin += 24 * 60; }
+            var windowSeconds = (endMin - startMin) * 60;
+
             var fps = 1 / duration;
-            var framesPerDay = Math.floor(86400 / interval);
-            var videoSeconds = framesPerDay * duration;
+            var frames = Math.floor(windowSeconds / interval);
+            var videoSeconds = frames * duration;
             var speedup = interval / duration;
+            var windowHours = (windowSeconds / 3600).toFixed(1).replace(/\.0$/, '');
+
             out.innerHTML =
-                '<strong>' + framesPerDay.toLocaleString() + '</strong> frames per day at <strong>' +
-                fps.toFixed(1) + ' fps</strong> → a 24-hour timelapse of <strong>' +
+                'Capturing a <strong>' + windowHours + ' hour</strong> window: <strong>' +
+                frames.toLocaleString() + '</strong> frames at <strong>' +
+                fps.toFixed(1) + ' fps</strong> → a daily timelapse of <strong>' +
                 formatClock(videoSeconds) + '</strong> (' +
                 Math.round(speedup).toLocaleString() + '× real time). ' +
-                'Frame-rate changes apply on the next full regeneration.';
+                'Changes apply on the next full regeneration.';
         }
 
         if (document.getElementById('frameDuration')) {
